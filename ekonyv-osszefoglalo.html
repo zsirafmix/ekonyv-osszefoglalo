@@ -772,7 +772,8 @@ async function chatInner(messages, signal, maxTokens){
       if (fatal || !retryable || attempt >= maxAttempts){ if (st===402) e.message += ' – az ingyenes (anonim) keret átmenetileg elfogyott. Várj pár percet, vagy válts módot (pl. Groq/Gemini ingyenes kulccsal, Puter.js).'; throw e; }
       lastWasCached = false;
       let delay = Math.min(60000, (st===402||st===429 ? 12000 : 2000) * Math.pow(2, attempt-1)) + Math.random()*1000;
-      if (e.retryAfter > 0) delay = Math.max(delay, e.retryAfter*1000);
+      if (e.retryAfter > 0) delay = Math.min(60000, Math.max(delay, e.retryAfter*1000));
+      if (e.retryAfter > 60) log('A szerver ' + Math.round(e.retryAfter/3600*10)/10 + ' óra várakozást kért (napi keret), de legfeljebb 60 mp-et várok próbálkozásonként.', 'w');
       log('Hiba (' + e.message.slice(0,140) + ') – újrapróbálás ' + Math.round(delay/1000) + ' mp múlva (' + attempt + '/' + (maxAttempts-1) + ')', 'w');
       await sleep(delay, signal);
     }
