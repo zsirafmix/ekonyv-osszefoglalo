@@ -500,7 +500,7 @@ const MODES = {
 const DEFAULTS = {
   mode:'pollinations', preset:'groq', apiBase:'', apiModel:'', apiKey:'', saveKey:true,
   tfModel:'onnx-community/Qwen2.5-0.5B-Instruct', webllmModel:'Qwen2.5-1.5B-Instruct-q4f16_1-MLC',
-  pollModel:'openai', pollKey:'', pollFresh:false, puterModel:'gpt-4o-mini', keylessBase:'https://keylessai.thryx.workers.dev/v1', keylessModel:'openai-fast',
+  pollModel:'openai', pollKey:'', pollFresh:false, puterModel:'gpt-4o-mini', keylessBase:'https://gen.pollinations.ai/v1', keylessModel:'openai-fast',
   sumLen:'medium', outLang:'hu', aiChunk:0, chunkSize:15000, detectMode:'auto',
 };
 let S = Object.assign({}, DEFAULTS);
@@ -548,7 +548,7 @@ function renderModeSettings(){
       h += field('pollModel','Modell', S.pollModel, 'text', 'openai');
       h += field('pollKey','Pollinations API kulcs (opcionális – enter.pollinations.ai)', S.pollKey, 'password', 'üresen: kulcs nélküli ingyenes szint');
       h += `<label><input type="checkbox" id="pollFresh" ${S.pollFresh?'checked':''}> mindig friss válasz (a szerveroldali gyorsítótár kikerülése – több keretet fogyaszt)</label>`;
-      h += `<div class="note">Kulcs nélkül, ingyenes: <code>https://text.pollinations.ai/openai</code>. Anonim szinten kb. 15 másodpercenként 1 új generálás engedélyezett (különben HTTP 402) – a program a kéréseket sorban, szünettel küldi, és szükség esetén újrapróbál. Azonos kérésre a szerver a gyorsítótárból azonnal válaszol (a naplóban ⚡ jelzi). Megjegyzés: <code>http://localhost</code>-ról kiszolgálva a Pollinations captcha-tokent kér (403) – https-oldalon vagy helyi fájlként megnyitva működik.</div>`;
+      h += `<div class="note">Kulcs nélkül, ingyenes: alapértelmezésben a <code>https://gen.pollinations.ai/v1</code> végpontot használja (a dokumentáció szerint ehhez kulcs kellene, de a gyakorlatban az <code>openai</code> / <code>openai-fast</code> modellek kulcs nélkül is válaszolnak; ha 401/403-at adna, az app automatikusan a klasszikus <code>https://text.pollinations.ai/openai</code> végpontra vált). A klasszikus végpont korlátai: egyszerre egy kérés, legalább 45 másodperc szünet, napi 100 válasz IP-címenként (megosztott IP / CGNAT mögött ez gyorsan elfogyhat – ilyenkor HTTP 402), a prompt legfeljebb 16 000 karakter. A program a kéréseket sorban, szünettel küldi, és szükség esetén újrapróbál. Azonos kérésre a szerver a gyorsítótárból azonnal válaszol (a naplóban ⚡ jelzi).</div>`;
       break;
     case 'puter':
       h += field('puterModel','Modell', S.puterModel, 'text', 'gpt-4o-mini');
@@ -557,7 +557,7 @@ function renderModeSettings(){
     case 'keyless':
       h += field('keylessBase','Proxy base URL (OpenAI-kompatibilis)', S.keylessBase, 'url');
       h += field('keylessModel','Modell', S.keylessModel, 'text', 'openai-fast');
-      h += `<div class="note">KeylessAI (github.com/lordbasilaiassistant-sudo/keylessai): ingyenes, kulcs nélküli OpenAI-kompatibilis proxy, amely nyilvános végpontokra (főleg Pollinations) továbbít. Közösségi szolgáltatás, elérhetősége nem garantált – ha nem válaszol, használd a Pollinations módot, vagy adj meg más kulcs nélküli proxy-URL-t.</div>`;
+      h += `<div class="note">KeylessAI: az eredeti proxy (<code>keylessai.thryx.workers.dev</code>) már nem válaszol (üres válasz / HTTP 000), ezért ez a mód alapértelmezésben közvetlenül a <code>https://gen.pollinations.ai/v1</code> végpontra mutat – ugyanaz a kulcs nélküli működés, köztes proxy nélkül. Ha nem válaszol, használd a Pollinations módot, vagy adj meg más kulcs nélküli proxy-URL-t.</div>`;
       break;
   }
   el.innerHTML = h;
@@ -594,7 +594,7 @@ function currentChunkChars(){
   if (S.mode === 'api') return (PRESETS[S.preset]||PRESETS.custom).chunk;
   return MODES[S.mode].chunk || 8000;
 }
-const MIN_INTERVAL = {pollinations:15000, keyless:3000, api:0, puter:500, chrome:0, transformers:0, webllm:0};
+const MIN_INTERVAL = {pollinations:5000, keyless:3000, api:0, puter:500, chrome:0, transformers:0, webllm:0};
 let lastCall = 0, lastWasCached = false;
 
 class HttpError extends Error { constructor(status, msg, retryAfter){ super(msg); this.status=status; this.retryAfter=retryAfter; } }
@@ -719,8 +719,20 @@ async function rawChat(messages, signal, maxTokens){
     }
     case 'pollinations': {
       const extra = S.pollFresh ? {seed: Math.floor(Math.random()*1e9)} : {};
-      if (S.pollKey) return openaiCompat('https://gen.pollinations.ai/v1', S.pollModel && S.pollModel!=='openai' ? S.pollModel : 'openai', S.pollKey, messages, signal, extra);
-      return openaiCompat('https://text.pollinations.ai/openai', S.pollModel||'openai', '', messages, signal, extra);
+      const model = S.pollModel || 'openai';
+      if (S.pollKey) return openaiCompat('https://gen.pollinations.ai/v1', model, S.pollKey, messages, signal, extra);
+      // Kulcs nélkül: előbb a gen végpont (gyors, a gyakorlatban az
+      // openai/openai-fast modellek kulcs nélkül is válaszolnak), ha az
+      // elutasítja a kulcs nélküli hívást, visszaesés a klasszikus
+      // text.pollinations.ai végpontra (45 mp-es ütem, napi 100/IP).
+      try { return await openaiCompat('https://gen.pollinations.ai/v1', model, '', messages, signal, extra); }
+      catch(e){
+        if (e.status===401 || e.status===403 || e.status===402){
+          log('gen.pollinations.ai nem engedélyezte a kulcs nélküli hívást (' + (e.status||'') + '), váltás a klasszikus text.pollinations.ai végpontra.', 'w');
+          return openaiCompat('https://text.pollinations.ai/openai', model, '', messages, signal, extra);
+        }
+        throw e;
+      }
     }
     case 'keyless': return openaiCompat(S.keylessBase||DEFAULTS.keylessBase, S.keylessModel||'openai-fast', '', messages, signal);
     case 'chrome': return chromeChat(messages, signal);
@@ -1122,7 +1134,7 @@ $('mdBtn').onclick = ()=>{ const t = exportText(true); if (!t) return alert('Mé
 $('sumLen').value = S.sumLen; $('outLang').value = S.outLang; $('aiChunk').value = S.aiChunk||0; $('chunkSize').value = S.chunkSize||15000; $('detectMode').value = S.detectMode||'auto';
 $('aiChunk').onchange = ()=>{ S.aiChunk = parseInt($('aiChunk').value,10)||0; saveSettings(); };
 renderModes();
-if (matchMedia('(max-width:640px)').matches){ $('aiDetails').open = false; $('chDetails').open = false; }
+if (window.matchMedia && matchMedia('(max-width:640px)').matches){ $('aiDetails').open = false; $('chDetails').open = false; }
 if (location.protocol === 'file:') log('Helyi fájlként futsz. Puter.js és a Chrome beépített AI https-en (vagy localhoston) működik a legjobban.', 'w');
 </script>
 </body>
